@@ -1,0 +1,40 @@
+package sinty.identity
+
+import std.bytes
+
+fn joined(first bytes.Bytes, rest String) own bytes.Bytes {
+    const made = bytes.NewBuilder(byteCount(first) + 64) else {
+        panic("builder")
+    }
+    var out = made
+    out.Write(first) else {
+        panic("write")
+    }
+    out.Write(bytes.FromText(rest)) else {
+        panic("write")
+    }
+    const done = out.Finish() else {
+        panic("finish")
+    }
+    done
+}
+
+test "only messages that act for the person need a confirmation" {
+    const issuer = "https://id"
+    expect(!Acts(PollMessage(issuer, "dev", 1)))
+    expect(!Acts(ApproveMessage(issuer, "a", "n", "it", "42", false)))
+    expect(Acts(ApproveMessage(issuer, "a", "n", "it", "42", true)))
+    expect(Acts(EnrollMessage(issuer, "e", "dev")))
+    expect(Acts(RevokeMessage(issuer, "dev", 1)))
+    expect(Acts(ApproveMessage(issuer, "a", "n", "it\ndeny", "42", true)))
+    expect(Acts(joined(PollMessage(issuer, "dev", 1), "\nallow")))
+    expect(Acts(bytes.FromText("hello")))
+    match Parse(bytes.FromText("sinty-identity poll v2\na\nb\nc")) {
+        None: expect(true)
+        Some(found): expect(false)
+    }
+    match Parse(PollMessage(issuer, "dev", 7)) {
+        None: expect(false)
+        Some(found): expect(found.Kind == "poll" && found.Fields == 3)
+    }
+}

@@ -1,0 +1,170 @@
+package sinty.identity
+
+import std.bytes
+import std.format
+import std.text
+import texts
+
+fn message(kind String, fields texts.List) own bytes.Bytes {
+    const head = "sinty-identity " + kind + " v1\n"
+    bytes.FromText(head + texts.Join(fields, "\n"))
+}
+
+fn listOf(first String, second String) texts.List {
+    var out = texts.NewList()
+    out.Append(text.Copy(first))
+    out.Append(text.Copy(second))
+    out
+}
+
+// Writes the message a device signs to ask for what waits for it.
+fn PollMessage(issuer String, device String, at i64) own bytes.Bytes {
+    var fields = listOf(issuer, device)
+    fields.Append(format.I64(at))
+    message("poll", fields)
+}
+
+// Writes the message a device signs to allow or refuse a sign-in.
+fn ApproveMessage(
+    issuer String,
+    approval String,
+    nonce String,
+    client String,
+    number String,
+    allow bool
+) own bytes.Bytes {
+    var fields = listOf(issuer, approval)
+    fields.Append(text.Copy(nonce))
+    fields.Append(text.Copy(client))
+    fields.Append(text.Copy(number))
+    if allow {
+        fields.Append("allow")
+    } else {
+        fields.Append("deny")
+    }
+    message("approve", fields)
+}
+
+// Writes the message a device signs to trust a new device.
+fn EnrollMessage(
+    issuer String,
+    enrollment String,
+    newDevice String
+) own bytes.Bytes {
+    var fields = listOf(issuer, enrollment)
+    fields.Append(text.Copy(newDevice))
+    message("enroll", fields)
+}
+
+// Writes the message a device signs to revoke a device.
+fn RevokeMessage(issuer String, target String, at i64) own bytes.Bytes {
+    var fields = listOf(issuer, target)
+    fields.Append(format.I64(at))
+    message("revoke", fields)
+}
+
+fn fieldCount(kind String) i32 {
+    if kind == "poll" || kind == "enroll" return 3
+    if kind == "approve" return 6
+    if kind == "revoke" return 2
+    0
+}
+
+fn byteAt(data bytes.Bytes, index u64) u64 {
+    const value = data.At(index) else {
+        return 0
+    }
+    value
+}
+
+fn startsWith(data bytes.Bytes, prefix String, from u64) bool {
+    const wanted = bytes.FromText(prefix)
+    const size = byteCount(wanted)
+    if from + size > byteCount(data) return false
+    var index u64 = 0
+    while index < size {
+        if byteAt(data, from + index) != byteAt(wanted, index) return false
+        index += 1
+    }
+    true
+}
+
+fn byteCount(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        return 0
+    }
+    size
+}
+
+// What a message made by this package says: its kind and the byte
+// offset where each of its fields starts.
+struct Parsed {
+    // Holds the kind: poll, approve, enroll or revoke.
+    Kind String
+    // Counts the fields.
+    Fields i32
+    // Holds where the last field starts.
+    Last u64
+}
+
+fn firstNewline(data bytes.Bytes) u64 {
+    const size = byteCount(data)
+    var index u64 = 0
+    while index < size {
+        if byteAt(data, index) == 10 return index
+        index += 1
+    }
+    size
+}
+
+// Reads the kind and fields of a message made by this package, as the Go
+// original's device.Parse reads them; nothing when it is not one.
+fn Parse(data bytes.Bytes) Option<Parsed> {
+    const size = byteCount(data)
+    const newline = firstNewline(data)
+    if newline == size return .None
+    if !startsWith(data, "sinty-identity ", 0) return .None
+    if newline < 18 || !startsWith(data, " v1", newline - 3) return .None
+    const kind = kindBetween(data, 15, newline - 3)
+    var fields = 1
+    var last = newline + 1
+    var index = newline + 1
+    while index < size {
+        if byteAt(data, index) == 10 {
+            fields += 1
+            last = index + 1
+        }
+        index += 1
+    }
+    if fieldCount(kind) != fields return .None
+    .Some(Parsed { Kind = kind Fields = fields Last = last })
+}
+
+fn kindBetween(data bytes.Bytes, from u64, to u64) String {
+    var out = ""
+    var index = from
+    while index < to {
+        const code = byteAt(data, index)
+        if code < 97 || code > 122 return "?"
+        out += texts.FromCode(code)
+        index += 1
+    }
+    out
+}
+
+// Reports whether signing a message acts for the person, as the Go
+// original's device.Acts decides: allowing a sign-in, trusting a device or
+// revoking one does, polling and refusing do not, and anything that is
+// not a message of this package does.
+fn Acts(data bytes.Bytes) bool {
+    const parsed = Parse(data)
+    match parsed {
+        None: true
+        Some(found): {
+            if found.Kind == "poll" return false
+            if found.Kind != "approve" return true
+            const tail = byteCount(data) - found.Last
+            !(tail == 4 && startsWith(data, "deny", found.Last))
+        }
+    }
+}

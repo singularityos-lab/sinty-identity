@@ -1,0 +1,5 @@
+format foundation.lock/v1
+root sinty.identity 0.1.0
+target linux
+package texts 0.1.8 sha256:6999aabe097519d24cf86eb1a0a2dbbea285043c8decd09d258afaed91a6e938 registry foundation
+edge sinty.identity texts
