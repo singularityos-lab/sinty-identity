@@ -18,6 +18,8 @@
   .actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
   #number { font-size: 40px; font-weight: 700; letter-spacing: 4px; text-align: center; margin: 8px 0 4px; }
   #message { min-height: 18px; font-size: 12px; color: var(--sinty-error-color); }
+  .hint { margin: 20px 0 0; font-size: 12px; opacity: .7; }
+  .hint b { font-weight: 600; overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -36,11 +38,14 @@
       <sinty-button id="use-password" pill>Sign in with password</sinty-button>
       <sinty-button id="use-device" variant="suggested" pill>Confirm on my device</sinty-button>
     </div>
+    <p class="hint">To confirm on your Sinty computer, connect it to this account first: in Settings, open Accounts, add an Organization and enter <b>{{.Issuer}}</b></p>
   </form>
   <section id="waiting" hidden>
     <p>Open the request on your Sinty device or Sinty Key and enter this number:</p>
     <p id="number" aria-live="polite"></p>
     <p class="lead">The request expires in two minutes.</p>
+    <p class="hint">Nothing on your device? It may not be connected to this account yet.</p>
+    <div class="actions"><sinty-button id="back" pill>Go back</sinty-button></div>
   </section>
 </main>
 </body>
