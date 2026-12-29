@@ -788,11 +788,14 @@ func (p *Provider) enroll(w http.ResponseWriter, r *http.Request) {
 	id := jose.Thumbprint(pub)
 	known, user := false, ""
 	p.Store.View(func(st *store.State) error {
-		// A desktop knows the person by ID when it signed in, by name when
-		// somebody typed it.
+		// Desktops send the name as they show it, with the organisation
+		// after an @.
 		u := st.Users[in.User]
 		if u == nil {
 			u = st.ByID(in.User)
+		}
+		if name, _, found := strings.Cut(in.User, "@"); u == nil && found {
+			u = st.Users[name]
 		}
 		if u != nil {
 			known, user = true, u.ID

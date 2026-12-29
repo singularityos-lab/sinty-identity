@@ -34,7 +34,7 @@ func (l *lab) device(ctx context.Context) *device.Client {
 	k, _ := device.NewSoftwareKey()
 	d := &device.Client{Issuer: l.srv.URL, Signer: k, Now: l.clock}
 	access := l.offlineSignIn(l.browser())["access_token"].(string)
-	if _, trusted, err := d.EnrollWithToken(ctx, access, "alice", "Laptop", "device"); err != nil || !trusted {
+	if _, trusted, err := d.EnrollWithToken(ctx, access, "alice@id.example", "Laptop", "device"); err != nil || !trusted {
 		l.t.Fatal("device not trusted", err)
 	}
 	return d
