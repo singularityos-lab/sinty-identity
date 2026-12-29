@@ -25,16 +25,25 @@ import (
 	"github.com/singularityos-lab/sinty-identity/internal/secret"
 	"github.com/singularityos-lab/sinty-identity/internal/session"
 	"github.com/singularityos-lab/sinty-identity/internal/store"
+	"github.com/singularityos-lab/sinty-identity/jose"
+	"github.com/singularityos-lab/sinty-identity/organization"
 )
 
 const defaultState = "/var/lib/sinty-identity/state.json"
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  sinty-identity serve -issuer URL [-listen ADDR] [-state FILE] [-ui DIR] [-cert FILE -key FILE]
+  sinty-identity serve -issuer URL [-listen ADDR] [-state FILE] [-ui DIR] [-cert FILE -key FILE] [-former-issuer URL]
   sinty-identity user add NAME [-totp] [-admin]  password is read from standard input
   sinty-identity user admin NAME [-off]         an administrator allows applications for everyone
   sinty-identity user totp NAME                 prints a new authenticator seed
+  sinty-identity user password NAME             a new password, read from standard input
+  sinty-identity user rename NAME [-state FILE] NEWNAME
+  sinty-identity user remove NAME
+  sinty-identity organization show
+  sinty-identity key rotate [-stolen]           a new signing key for the same organisation
+  sinty-identity recovery create [OLDFILE]      prints the recovery file, to keep away from the server
+  sinty-identity recovery restore FILE          become the same organisation again on a new server
   sinty-identity client add ID -name NAME -redirect URL [-redirect URL] [-min-level 1|2|3] [-confidential]
   sinty-identity client allow ADDRESS           let everyone sign in to an application of another organisation
   sinty-identity client list
@@ -64,6 +73,8 @@ func main() {
 		err = client(os.Args[2:])
 	case "device":
 		err = devices(os.Args[2:])
+	case "key", "recovery", "organization":
+		err = organizationCommand(os.Args[1:])
 	case "agent":
 		err = agent(os.Args[2:])
 	default:
@@ -84,21 +95,32 @@ func serve(args []string) error {
 	cert := fs.String("cert", "", "TLS certificate")
 	key := fs.String("key", "", "TLS key")
 	var services list
+	var former list
+	fs.Var(&former, "former-issuer", "address this provider had before and still answers at")
 	fs.Var(&services, "service", "NAME=URL of a service of the organisation, shown to devices")
 	fs.Parse(args)
 	if *issuer == "" {
 		return errors.New("-issuer is required")
 	}
-	if !strings.HasPrefix(*issuer, "https://") && !strings.HasPrefix(*issuer, "http://localhost") && !strings.HasPrefix(*issuer, "http://127.0.0.1") {
+	if !issuerAllowed(*issuer) {
 		return errors.New("the issuer must be https outside of a local test")
 	}
-	st, err := store.Open(*state)
+	st, err := store.OpenExisting(*state)
+	if errors.Is(err, store.ErrMissing) {
+		return fmt.Errorf("%w; for a new organisation add its first person with: sinty-identity user add NAME -admin", err)
+	}
 	if err != nil {
 		return err
 	}
 	p, err := provider.New(*issuer, st, *ui)
 	if err != nil {
 		return err
+	}
+	for _, old := range former {
+		if !issuerAllowed(old) {
+			return fmt.Errorf("-former-issuer %s must be https outside of a local test", old)
+		}
+		p.Former = append(p.Former, strings.TrimRight(old, "/"))
 	}
 	p.Services = map[string]string{}
 	for _, sv := range services {
@@ -126,6 +148,10 @@ func serve(args []string) error {
 		return nil
 	}
 	return err
+}
+
+func issuerAllowed(u string) bool {
+	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://localhost") || strings.HasPrefix(u, "http://127.0.0.1")
 }
 
 func open(path string) (*store.Store, error) {
@@ -160,6 +186,7 @@ func user(args []string) error {
 	withTOTP := fs.Bool("totp", false, "also create an authenticator seed")
 	admin := fs.Bool("admin", false, "may allow applications for everyone")
 	off := fs.Bool("off", false, "no longer an administrator")
+	id := fs.String("id", "", "give back the ID the person had on a lost server")
 	verb, name := args[0], args[1]
 	fs.Parse(args[2:])
 	if !validName(name) {
@@ -171,15 +198,10 @@ func user(args []string) error {
 	}
 	switch verb {
 	case "add":
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && line == "" {
-			return errors.New("no password on standard input")
+		if *id != "" && !validName(*id) {
+			return fmt.Errorf("invalid ID %q", *id)
 		}
-		password := strings.TrimRight(line, "\r\n")
-		if len(password) < 8 {
-			return errors.New("the password needs at least 8 characters")
-		}
-		hash, err := secret.HashPassword(password)
+		hash, err := readPassword()
 		if err != nil {
 			return err
 		}
@@ -187,17 +209,24 @@ func user(args []string) error {
 		if *withTOTP {
 			seed = secret.NewTOTP()
 		}
-		err = st.Update(func(s *store.State) error {
-			if s.Users[name] != nil {
-				return fmt.Errorf("user %s exists", name)
-			}
-			s.Users[name] = &store.User{Name: name, Password: hash, TOTP: seed, Admin: *admin}
-			return nil
-		})
+		err = st.AddUser(&store.User{ID: *id, Name: name, Password: hash, TOTP: seed, Admin: *admin})
 		if err == nil && seed != "" {
 			fmt.Println(seed)
 		}
 		return err
+	case "password":
+		hash, err := readPassword()
+		if err != nil {
+			return err
+		}
+		return st.SetPassword(name, hash, time.Now())
+	case "rename":
+		if fs.NArg() != 1 || !validName(fs.Arg(0)) {
+			return errors.New("give the new name")
+		}
+		return st.RenameUser(name, fs.Arg(0))
+	case "remove":
+		return st.RemoveUser(name)
 	case "admin":
 		return st.Update(func(s *store.State) error {
 			u := s.Users[name]
@@ -224,6 +253,89 @@ func user(args []string) error {
 	}
 	usage()
 	return nil
+}
+
+func readPassword() (string, error) {
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", errors.New("no password on standard input")
+	}
+	password := strings.TrimRight(line, "\r\n")
+	if len(password) < 8 {
+		return "", errors.New("the password needs at least 8 characters")
+	}
+	return secret.HashPassword(password)
+}
+
+func organizationCommand(args []string) error {
+	fs := flag.NewFlagSet(args[0], flag.ExitOnError)
+	state := stateFlag(fs)
+	stolen := fs.Bool("stolen", false, "stop accepting the old key at once")
+	if len(args) < 2 {
+		usage()
+	}
+	fs.Parse(args[2:])
+	if args[0] == "recovery" && args[1] == "restore" {
+		return restore(*state, fs.Args())
+	}
+	st, err := open(*state)
+	if err != nil {
+		return err
+	}
+	switch args[0] + " " + args[1] {
+	case "organization show":
+		return st.View(func(s *store.State) error {
+			o, err := organization.Verify(s.History)
+			if err != nil {
+				return err
+			}
+			kept := "no recovery key: make one with recovery create"
+			if o.Recovery != nil {
+				kept = "recovery key " + jose.Thumbprint(o.Recovery)
+			}
+			fmt.Printf("organization %s\nsigning key %s, number %d\n%s\n", o.ID, jose.Thumbprint(o.Key), len(o.History), kept)
+			return nil
+		})
+	case "key rotate":
+		return st.RotateKey(*stolen, time.Now())
+	case "recovery create":
+		var previous *store.Recovery
+		if fs.NArg() == 1 {
+			if previous, err = recoveryFile(fs.Arg(0)); err != nil {
+				return err
+			}
+		}
+		r, err := st.NewRecovery(previous, time.Now())
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(r)
+	}
+	usage()
+	return nil
+}
+
+func recoveryFile(path string) (*store.Recovery, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return store.ReadRecovery(raw)
+}
+
+func restore(state string, args []string) error {
+	if len(args) != 1 {
+		usage()
+	}
+	r, err := recoveryFile(args[0])
+	if err != nil {
+		return err
+	}
+	st, err := open(state)
+	if err != nil {
+		return err
+	}
+	return st.Restore(r, time.Now())
 }
 
 type list []string
@@ -340,8 +452,12 @@ func devices(args []string) error {
 		var out []store.Device
 		st.View(func(s *store.State) error {
 			for _, d := range s.Devices {
-				if fs.NArg() == 0 || d.User == fs.Arg(0) {
-					out = append(out, *d)
+				shown := *d
+				if u := s.ByID(d.User); u != nil {
+					shown.User = u.Name
+				}
+				if fs.NArg() == 0 || shown.User == fs.Arg(0) {
+					out = append(out, shown)
 				}
 			}
 			return nil

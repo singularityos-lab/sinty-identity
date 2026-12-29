@@ -39,8 +39,8 @@ func newLab(t *testing.T) *lab {
 	cs, _ := secret.HashPassword("it-secret")
 	seed := secret.NewTOTP()
 	st.Update(func(s *store.State) error {
-		s.Users["alice"] = &store.User{Name: "alice", Password: pw, TOTP: seed}
-		s.Users["bob"] = &store.User{Name: "bob", Password: pw}
+		s.Users["alice"] = &store.User{ID: "id-alice", Name: "alice", Password: pw, TOTP: seed}
+		s.Users["bob"] = &store.User{ID: "id-bob", Name: "bob", Password: pw}
 		s.Clients["cloud"] = &store.Client{ID: "cloud", Name: "Sinty Cloud", Redirects: []string{"https://cloud.example/cb"}, MinLevel: store.LevelSecondFactor}
 		s.Clients["it"] = &store.Client{ID: "it", Name: "Sinty IT", Secret: cs, Redirects: []string{"https://it.example/cb"}, MinLevel: store.LevelDevice}
 		s.Clients["desktop"] = &store.Client{ID: "desktop", Name: "Sinty desktop", Redirects: []string{"http://127.0.0.1/"}, MinLevel: store.LevelSecondFactor, Offline: true}
@@ -198,7 +198,7 @@ func TestPasswordAndSecondFactor(t *testing.T) {
 		t.Fatalf("token exchange: %d %v", s, tokens)
 	}
 	c := l.idToken(tokens, "cloud")
-	if c.Acr != "sinty:2" || strings.Join(c.Amr, ",") != "pwd,otp" || c.Sub != "alice" {
+	if c.Acr != "sinty:2" || strings.Join(c.Amr, ",") != "pwd,otp" || c.Sub != "id-alice" || c.Name != "alice" {
 		t.Fatalf("claims %+v", c)
 	}
 	if s, _ := b.exchange("cloud", "", "https://cloud.example/cb", code, b.verifier); s != http.StatusBadRequest {
@@ -210,7 +210,7 @@ func TestPasswordAndSecondFactor(t *testing.T) {
 	var info map[string]any
 	json.NewDecoder(r.Body).Decode(&info)
 	r.Body.Close()
-	if r.StatusCode != http.StatusOK || info["sub"] != "alice" {
+	if r.StatusCode != http.StatusOK || info["sub"] != "id-alice" || info["preferred_username"] != "alice" {
 		t.Fatalf("userinfo %d %v", r.StatusCode, info)
 	}
 	req.Header.Set("Authorization", "Bearer "+tokens["id_token"].(string))
@@ -421,7 +421,7 @@ func TestRefreshTokens(t *testing.T) {
 		t.Fatalf("refresh: %d %v", s, out)
 	}
 	var c idClaims
-	if err := jose.Verify(out["access_token"].(string), l.keys(), &c); err != nil || c.Sub != "alice" || c.Aud != "desktop" || c.Acr != "sinty:2" || c.Scope != "openid" {
+	if err := jose.Verify(out["access_token"].(string), l.keys(), &c); err != nil || c.Sub != "id-alice" || c.Name != "alice" || c.Aud != "desktop" || c.Acr != "sinty:2" || c.Scope != "openid" {
 		t.Fatalf("refreshed access token %+v %v", c, err)
 	}
 	second := out["refresh_token"].(string)
@@ -478,7 +478,7 @@ func TestRefreshDropsDeviceLevel(t *testing.T) {
 	l := newLab(t)
 	token := "device-level-grant"
 	l.p.Store.Update(func(s *store.State) error {
-		s.Grants[grantKey(token)] = &store.Grant{Family: "f", User: "alice", Client: "desktop", Level: store.LevelDevice, AuthTime: l.now, Started: l.now, Expires: l.now.Add(time.Hour)}
+		s.Grants[grantKey(token)] = &store.Grant{Family: "f", User: "id-alice", Client: "desktop", Level: store.LevelDevice, AuthTime: l.now, Started: l.now, Expires: l.now.Add(time.Hour)}
 		return nil
 	})
 	l.now = l.now.Add(time.Hour - time.Minute)
@@ -553,8 +553,12 @@ func TestFirstDeviceFromDesktopSignIn(t *testing.T) {
 
 func TestServiceTokenDoesNotTrustADevice(t *testing.T) {
 	l := newLab(t)
-	c := idClaims{Iss: l.srv.URL, Sub: "alice", Aud: "it", Exp: l.now.Add(time.Hour).Unix(), AuthTime: l.now.Unix(), Acr: "sinty:3", Scope: "openid"}
-	tok, err := jose.Sign(l.p.key, c)
+	c := idClaims{Iss: l.srv.URL, Sub: "id-alice", Aud: "it", Exp: l.now.Add(time.Hour).Unix(), AuthTime: l.now.Unix(), Acr: "sinty:3", Scope: "openid"}
+	key, err := l.p.Store.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := jose.Sign(key, c)
 	if err != nil {
 		t.Fatal(err)
 	}

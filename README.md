@@ -79,6 +79,38 @@ allowed, the stored copy is used and the document is not read again.
 
 `user admin NAME` makes a person an administrator.
 
+## Changes that lock nobody out
+
+An organisation lives longer than its address, its keys and its server.
+
+- **People** have an ID that never changes, sent as `sub`; the name they type
+  is in `preferred_username`. `user rename` keeps the person, the devices and
+  the access to every service. A name that is given to somebody else after
+  `user remove` belongs to a new person. People enrolled by a version without
+  IDs keep their name as ID.
+- **The signing key** is replaced with `key rotate`. The former key stays
+  published for a day, for the tokens in use. After a theft use
+  `key rotate -stolen`, which drops it at once.
+- **The address** changes with `-issuer NEW -former-issuer OLD`. The server
+  answers at both, and devices enrolled with the old address go on working.
+  Keep the old name for as long as somebody uses it. A proxy in front must
+  pass the `Host` header.
+- **The state file** is copied before the first change of every day, as
+  `state.json.backup-DATE`; the last 14 copies are kept. `serve` never creates
+  a state file, so a server that starts without its disk stops instead of
+  becoming another organisation. A file written by a later version is refused.
+
+`/.well-known/sinty-organization` publishes the history of the signing keys.
+Each statement is signed by the key before it, so a service recognises the
+organisation when its address or its key changes, and refuses somebody who
+bought an expired domain. The `organization` package checks a history.
+
+`recovery create` prints a file with a recovery key and the IDs of the people.
+Keep it away from the server. If the server and its backups are lost, or the
+signing key is stolen, `recovery restore FILE` on a new server brings back the
+same organisation; people get their IDs back when they are added again with
+the same name. Make a new file when people join: `recovery create OLDFILE`.
+
 ## Signing in to a service
 
 Services verify sign-ins with the `rp` package:

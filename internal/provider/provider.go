@@ -22,6 +22,7 @@ import (
 	"github.com/singularityos-lab/sinty-identity/internal/secret"
 	"github.com/singularityos-lab/sinty-identity/internal/store"
 	"github.com/singularityos-lab/sinty-identity/jose"
+	"github.com/singularityos-lab/sinty-identity/organization"
 )
 
 const (
@@ -48,6 +49,7 @@ var amrs = map[int][]string{
 
 type flow struct {
 	client    *store.Client
+	issuer    string
 	redirect  string
 	state     string
 	nonce     string
@@ -90,7 +92,10 @@ type code struct {
 }
 
 type Provider struct {
-	Issuer   string
+	Issuer string
+	// Former are addresses this provider had. Requests that still arrive
+	// there are answered as before, so nobody has to change anything.
+	Former   []string
 	Services map[string]string
 	Store    *store.Store
 	UI       string
@@ -104,7 +109,6 @@ type Provider struct {
 	codes       map[string]*code
 	described   map[string]*described
 	describing  chan struct{}
-	key         *jose.Key
 	news        chan struct{}
 }
 
@@ -129,14 +133,13 @@ func (p *Provider) newsChannel() chan struct{} {
 }
 
 func New(issuer string, st *store.Store, ui string) (*Provider, error) {
-	k, err := st.Key()
-	if err != nil {
+	if _, err := st.Key(); err != nil {
 		return nil, err
 	}
 	return &Provider{
 		Issuer: strings.TrimRight(issuer, "/"), Store: st, UI: ui, Now: time.Now,
 		flows: map[string]*flow{}, sessions: map[string]*session{}, approvals: map[string]*approval{},
-		enrollments: map[string]*enrollment{}, codes: map[string]*code{}, key: k,
+		enrollments: map[string]*enrollment{}, codes: map[string]*code{},
 		described: map[string]*described{}, describing: make(chan struct{}, 4),
 	}, nil
 }
@@ -144,6 +147,7 @@ func New(issuer string, st *store.Store, ui string) (*Provider, error) {
 func (p *Provider) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", p.discovery)
+	mux.HandleFunc("GET /.well-known/sinty-organization", p.organization)
 	mux.HandleFunc("GET /jwks", p.jwks)
 	mux.HandleFunc("GET /authorize", p.authorize)
 	mux.HandleFunc("POST /login/password", p.loginPassword)
@@ -196,13 +200,80 @@ func readJSON(r *http.Request, v any) bool {
 	return json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<16)).Decode(v) == nil
 }
 
+// issuerFor is the address a request was sent to, when it is one of ours.
+func (p *Provider) issuerFor(r *http.Request) string {
+	for _, old := range p.Former {
+		if strings.EqualFold(hostOf(old), r.Host) {
+			return old
+		}
+	}
+	return p.Issuer
+}
+
+func (p *Provider) ours(issuer string) bool {
+	return issuer == p.Issuer || slices.Contains(p.Former, issuer)
+}
+
+// signed checks a device signature, which covers the address of the provider
+// the device knows.
+func (p *Provider) signed(pub *ecdsa.PublicKey, sig string, message func(issuer string) []byte) bool {
+	for _, issuer := range append([]string{p.Issuer}, p.Former...) {
+		if device.Verify(pub, message(issuer), sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provider) organization(w http.ResponseWriter, r *http.Request) {
+	d := organization.Document{Version: 1, Addresses: append([]string{p.Issuer}, p.Former...)}
+	err := p.Store.View(func(st *store.State) error {
+		o, err := organization.Verify(st.History)
+		if err != nil {
+			return err
+		}
+		d.ID, d.History = o.ID, slices.Clone(st.History)
+		return nil
+	})
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// person is the ID behind a name typed at sign-in. An unknown name gets an
+// ID nobody has, so that the answers do not tell the two apart.
+func (p *Provider) person(name string) string {
+	id := ""
+	p.Store.View(func(st *store.State) error {
+		if u := st.Users[name]; u != nil {
+			id = u.ID
+		}
+		return nil
+	})
+	return id
+}
+
+func (p *Provider) nameOf(id string) string {
+	name := ""
+	p.Store.View(func(st *store.State) error {
+		if u := st.ByID(id); u != nil {
+			name = u.Name
+		}
+		return nil
+	})
+	return name
+}
+
 func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
+	issuer := p.issuerFor(r)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                         p.Issuer,
-		"authorization_endpoint":                         p.Issuer + "/authorize",
-		"token_endpoint":                                 p.Issuer + "/token",
-		"userinfo_endpoint":                              p.Issuer + "/userinfo",
-		"jwks_uri":                                       p.Issuer + "/jwks",
+		"issuer":                                         issuer,
+		"authorization_endpoint":                         issuer + "/authorize",
+		"token_endpoint":                                 issuer + "/token",
+		"userinfo_endpoint":                              issuer + "/userinfo",
+		"jwks_uri":                                       issuer + "/jwks",
 		"response_types_supported":                       []string{"code"},
 		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
 		"subject_types_supported":                        []string{"public"},
@@ -238,7 +309,25 @@ func levelOf(acr string) int {
 }
 
 func (p *Provider) jwks(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"keys": []jose.JWK{p.key.JWK()}})
+	set := []jose.JWK{}
+	err := p.Store.View(func(st *store.State) error {
+		k, err := jose.ParseKey(st.SigningKey)
+		if err != nil {
+			return err
+		}
+		set = append(set, k.JWK())
+		for _, old := range st.Retired {
+			if p.Now().Before(old.Until) {
+				set = append(set, old.Public)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"keys": set})
 }
 
 func errorAddress(to, state, e, issuer string) string {
@@ -282,7 +371,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, e, http.StatusBadRequest)
 			return
 		}
-		http.Redirect(w, r, errorAddress(to, state, e, p.Issuer), http.StatusFound)
+		http.Redirect(w, r, errorAddress(to, state, e, p.issuerFor(r)), http.StatusFound)
 	}
 	if q.Get("response_type") != "code" {
 		redirectError(w, r, redirect, state, "unsupported_response_type")
@@ -301,7 +390,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		need = max(need, levelOf(a))
 	}
 	need = max(need, store.LevelPassword)
-	f := &flow{client: client, redirect: redirect, state: state, nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), minLevel: need, expires: p.Now().Add(flowTTL)}
+	f := &flow{client: client, issuer: p.issuerFor(r), redirect: redirect, state: state, nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), minLevel: need, expires: p.Now().Add(flowTTL)}
 	id := secret.Token(24)
 	p.mu.Lock()
 	p.gc()
@@ -349,12 +438,24 @@ func (p *Provider) session(r *http.Request) *session {
 		return nil
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	var cp session
 	s := p.sessions[c.Value]
-	if s == nil || p.Now().After(s.expires) {
+	if s != nil {
+		cp = *s
+	}
+	p.mu.Unlock()
+	if s == nil || p.Now().After(cp.expires) {
 		return nil
 	}
-	cp := *s
+	valid := false
+	p.Store.View(func(st *store.State) error {
+		u := st.ByID(cp.user)
+		valid = u != nil && !cp.authTime.Before(u.SignedOut)
+		return nil
+	})
+	if !valid {
+		return nil
+	}
 	return &cp
 }
 
@@ -380,7 +481,7 @@ func (p *Provider) finish(f *flow, s *session) string {
 	if f.state != "" {
 		q.Set("state", f.state)
 	}
-	q.Set("iss", p.Issuer)
+	q.Set("iss", f.issuer)
 	u.RawQuery = q.Encode()
 	return u.String()
 }
@@ -471,7 +572,7 @@ func (p *Provider) loginPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "stronger", "need": f.minLevel, "have": level})
 		return
 	}
-	s := p.startSession(w, in.User, level)
+	s := p.startSession(w, p.person(in.User), level)
 	writeJSON(w, http.StatusOK, map[string]string{"next": p.next(in.Flow, f, s)})
 }
 
@@ -496,7 +597,7 @@ func (p *Provider) loginDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "expired")
 		return
 	}
-	a := &approval{id: secret.Token(18), flow: in.Flow, user: in.User, number: fmt.Sprintf("%02d", rand.IntN(100)), nonce: secret.Token(18), address: clientAddress(r), created: p.Now()}
+	a := &approval{id: secret.Token(18), flow: in.Flow, user: p.person(in.User), number: fmt.Sprintf("%02d", rand.IntN(100)), nonce: secret.Token(18), address: clientAddress(r), created: p.Now()}
 	p.mu.Lock()
 	p.gc()
 	p.approvals[a.id] = a
@@ -575,7 +676,7 @@ func (p *Provider) pending(w http.ResponseWriter, r *http.Request) {
 	}
 	d, pub := p.trustedDevice(in.Device)
 	at := time.Unix(in.Time, 0)
-	if d == nil || p.Now().Sub(at).Abs() > pollSkew || !device.Verify(pub, device.PollMessage(p.Issuer, in.Device, in.Time), in.Sig) {
+	if d == nil || p.Now().Sub(at).Abs() > pollSkew || !p.signed(pub, in.Sig, func(issuer string) []byte { return device.PollMessage(issuer, in.Device, in.Time) }) {
 		fail(w, http.StatusUnauthorized, "untrusted")
 		return
 	}
@@ -604,7 +705,7 @@ func (p *Provider) requestsFor(user string) []device.Request {
 	p.gc()
 	for _, a := range p.approvals {
 		f := p.flows[a.flow]
-		if a.user == user && a.verdict == "" && f != nil {
+		if user != "" && a.user == user && a.verdict == "" && f != nil {
 			out = append(out, device.Request{ID: a.id, Kind: "login", Client: f.client.ID, Name: f.client.Name, Address: a.address, Nonce: a.nonce, Created: a.created})
 		}
 	}
@@ -638,7 +739,7 @@ func (p *Provider) approve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	a := p.approvals[in.Approval]
-	if a == nil || a.verdict != "" || a.user != d.User || p.Now().Sub(a.created) > approvalTTL {
+	if a == nil || a.verdict != "" || a.user == "" || a.user != d.User || p.Now().Sub(a.created) > approvalTTL {
 		fail(w, http.StatusNotFound, "unknown")
 		return
 	}
@@ -647,7 +748,9 @@ func (p *Provider) approve(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "unknown")
 		return
 	}
-	if !device.Verify(pub, device.ApproveMessage(p.Issuer, a.id, a.nonce, f.client.ID, in.Number, in.Allow), in.Sig) {
+	if !p.signed(pub, in.Sig, func(issuer string) []byte {
+		return device.ApproveMessage(issuer, a.id, a.nonce, f.client.ID, in.Number, in.Allow)
+	}) {
 		fail(w, http.StatusUnauthorized, "bad_signature")
 		return
 	}
@@ -683,9 +786,17 @@ func (p *Provider) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := jose.Thumbprint(pub)
-	known := false
+	known, user := false, ""
 	p.Store.View(func(st *store.State) error {
-		known = st.Users[in.User] != nil
+		// A desktop knows the person by ID when it signed in, by name when
+		// somebody typed it.
+		u := st.Users[in.User]
+		if u == nil {
+			u = st.ByID(in.User)
+		}
+		if u != nil {
+			known, user = true, u.ID
+		}
 		if st.Devices[id] != nil {
 			known = false
 		}
@@ -695,8 +806,8 @@ func (p *Provider) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "refused")
 		return
 	}
-	e := &enrollment{id: secret.Token(18), created: p.Now(), device: &store.Device{ID: id, User: in.User, Name: in.Name, Kind: in.Kind, Public: jose.PublicJWK(pub)}}
-	if by := p.firstDeviceGrant(r, in.User); by != "" {
+	e := &enrollment{id: secret.Token(18), created: p.Now(), device: &store.Device{ID: id, User: user, Name: in.Name, Kind: in.Kind, Public: jose.PublicJWK(pub)}}
+	if by := p.firstDeviceGrant(r, user); by != "" {
 		if err := p.admit(e, by); err != nil {
 			fail(w, http.StatusConflict, "conflict")
 			return
@@ -720,7 +831,7 @@ func (p *Provider) enroll(w http.ResponseWriter, r *http.Request) {
 func (p *Provider) firstDeviceGrant(r *http.Request, user string) string {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var c idClaims
-	if !ok || jose.Verify(tok, p.Keys(), &c) != nil || c.Iss != p.Issuer || c.Scope != "openid" || c.Sub != user {
+	if !ok || jose.Verify(tok, p.Keys(), &c) != nil || !p.ours(c.Iss) || c.Scope != "openid" || c.Sub != user {
 		return ""
 	}
 	now := p.Now()
@@ -776,7 +887,7 @@ func (p *Provider) enrollApproveByDevice(w http.ResponseWriter, r *http.Request)
 	p.mu.Lock()
 	e := p.enrollments[in.Enrollment]
 	p.mu.Unlock()
-	if d == nil || e == nil || e.device.User != d.User || !device.Verify(pub, device.EnrollMessage(p.Issuer, e.id, e.device.ID), in.Sig) {
+	if d == nil || e == nil || e.device.User != d.User || !p.signed(pub, in.Sig, func(issuer string) []byte { return device.EnrollMessage(issuer, e.id, e.device.ID) }) {
 		fail(w, http.StatusUnauthorized, "untrusted")
 		return
 	}
@@ -861,7 +972,7 @@ func (p *Provider) revokeByDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, pub := p.trustedDevice(in.Device)
-	if d == nil || p.Now().Sub(time.Unix(in.Time, 0)).Abs() > pollSkew || !device.Verify(pub, device.RevokeMessage(p.Issuer, in.Target, in.Time), in.Sig) {
+	if d == nil || p.Now().Sub(time.Unix(in.Time, 0)).Abs() > pollSkew || !p.signed(pub, in.Sig, func(issuer string) []byte { return device.RevokeMessage(issuer, in.Target, in.Time) }) {
 		fail(w, http.StatusUnauthorized, "untrusted")
 		return
 	}
@@ -955,7 +1066,7 @@ func (p *Provider) exchangeCode(w http.ResponseWriter, r *http.Request, clientID
 			return
 		}
 	}
-	p.issue(w, clientID, c.user, c.level, c.auth, c.flow.nonce, refresh)
+	p.issue(w, c.flow.issuer, clientID, c.user, c.level, c.auth, c.flow.nonce, refresh)
 }
 
 func grantKey(token string) string {
@@ -1008,7 +1119,7 @@ func (p *Provider) exchangeRefresh(w http.ResponseWriter, r *http.Request, clien
 			delete(s.Grants, key)
 			return nil
 		}
-		u := s.Users[g.User]
+		u := s.ByID(g.User)
 		if u == nil || now.Before(u.LockedUntil) {
 			return nil
 		}
@@ -1033,20 +1144,30 @@ func (p *Provider) exchangeRefresh(w http.ResponseWriter, r *http.Request, clien
 		fail(w, http.StatusInternalServerError, "server_error")
 		return
 	}
-	p.issue(w, clientID, next.User, next.Level, next.AuthTime, "", refresh)
+	p.issue(w, p.issuerFor(r), clientID, next.User, next.Level, next.AuthTime, "", refresh)
 }
 
-func (p *Provider) issue(w http.ResponseWriter, clientID, user string, level int, authTime time.Time, nonce, refresh string) {
+func (p *Provider) issue(w http.ResponseWriter, issuer, clientID, user string, level int, authTime time.Time, nonce, refresh string) {
 	now := p.Now()
-	claims := idClaims{Iss: p.Issuer, Sub: user, Aud: clientID, Iat: now.Unix(), Exp: now.Add(tokenTTL).Unix(), AuthTime: authTime.Unix(), Nonce: nonce, Acr: Acr(level), Amr: amrs[level], Name: user}
-	idToken, err := jose.Sign(p.key, claims)
+	name := p.nameOf(user)
+	if name == "" {
+		fail(w, http.StatusBadRequest, "invalid_grant")
+		return
+	}
+	key, err := p.Store.Key()
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	claims := idClaims{Iss: issuer, Sub: user, Aud: clientID, Iat: now.Unix(), Exp: now.Add(tokenTTL).Unix(), AuthTime: authTime.Unix(), Nonce: nonce, Acr: Acr(level), Amr: amrs[level], Name: name}
+	idToken, err := jose.Sign(key, claims)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "server_error")
 		return
 	}
 	claims.Nonce = ""
 	claims.Scope = "openid"
-	access, err := jose.Sign(p.key, claims)
+	access, err := jose.Sign(key, claims)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "server_error")
 		return
@@ -1059,13 +1180,25 @@ func (p *Provider) issue(w http.ResponseWriter, clientID, user string, level int
 }
 
 func (p *Provider) Keys() map[string]*ecdsa.PublicKey {
-	return map[string]*ecdsa.PublicKey{p.key.ID: &p.key.Private.PublicKey}
+	keys := map[string]*ecdsa.PublicKey{}
+	p.Store.View(func(st *store.State) error {
+		if k, err := jose.ParseKey(st.SigningKey); err == nil {
+			keys[k.ID] = &k.Private.PublicKey
+		}
+		for _, old := range st.Retired {
+			if pub, err := old.Public.Public(); err == nil && p.Now().Before(old.Until) {
+				keys[old.Public.Kid] = pub
+			}
+		}
+		return nil
+	})
+	return keys
 }
 
 func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var c idClaims
-	if !ok || jose.Verify(tok, p.Keys(), &c) != nil || c.Iss != p.Issuer || c.Scope != "openid" || p.Now().Unix() > c.Exp {
+	if !ok || jose.Verify(tok, p.Keys(), &c) != nil || !p.ours(c.Iss) || c.Scope != "openid" || p.Now().Unix() > c.Exp {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 		fail(w, http.StatusUnauthorized, "invalid_token")
 		return

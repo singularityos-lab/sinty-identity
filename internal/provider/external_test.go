@@ -94,7 +94,7 @@ func TestExternalApplicationNeedsAnAdministrator(t *testing.T) {
 	if status != http.StatusOK || tokens["refresh_token"] != nil {
 		t.Fatalf("exchange: %d %v", status, tokens)
 	}
-	if c := l.idToken(tokens, p.id); c.Sub != "alice" || c.Acr != "sinty:2" {
+	if c := l.idToken(tokens, p.id); c.Sub != "id-alice" || c.Acr != "sinty:2" {
 		t.Fatalf("claims %+v", c)
 	}
 	l.admin(false)
@@ -105,7 +105,7 @@ func TestExternalApplicationNeedsAnAdministrator(t *testing.T) {
 	if p.asked != asked {
 		t.Fatal("an allowed application is described again")
 	}
-	if l.p.firstDeviceGrant(&http.Request{Header: http.Header{"Authorization": {"Bearer " + tokens["access_token"].(string)}}}, "alice") != "" {
+	if l.p.firstDeviceGrant(&http.Request{Header: http.Header{"Authorization": {"Bearer " + tokens["access_token"].(string)}}}, "id-alice") != "" {
 		t.Fatal("an external application can trust a device")
 	}
 }

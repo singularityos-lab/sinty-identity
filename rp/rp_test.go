@@ -27,7 +27,7 @@ func setup(t *testing.T) (*httptest.Server, string) {
 	pw, _ := secret.HashPassword("Corr3ct horse")
 	seed := secret.NewTOTP()
 	st.Update(func(s *store.State) error {
-		s.Users["alice"] = &store.User{Name: "alice", Password: pw, TOTP: seed}
+		s.Users["alice"] = &store.User{ID: "id-alice", Name: "alice", Password: pw, TOTP: seed}
 		s.Clients["cloud"] = &store.Client{ID: "cloud", Name: "Sinty Cloud", Redirects: []string{"https://cloud.example/cb"}, MinLevel: 1}
 		s.Clients["cli"] = &store.Client{ID: "cli", Name: "Sinty command line", Redirects: []string{"http://127.0.0.1/cb"}, MinLevel: 1}
 		return nil
@@ -86,7 +86,7 @@ func TestRelyingParty(t *testing.T) {
 		t.Fatalf("an answer for another request was accepted: %v", err)
 	}
 	c, err := r.Finish(ctx, req, answer)
-	if err != nil || c.Subject != "alice" || c.Level != 1 {
+	if err != nil || c.Subject != "id-alice" || c.Name != "alice" || c.Level != 1 {
 		t.Fatalf("finish: %v %+v", err, c)
 	}
 	if _, err := r.Finish(ctx, req, answer); err == nil {
@@ -122,7 +122,7 @@ func TestAccessTokens(t *testing.T) {
 	var tokens map[string]string
 	json.NewDecoder(resp.Body).Decode(&tokens)
 	resp.Body.Close()
-	if c, err := r.Access(ctx, tokens["access_token"]); err != nil || c.Subject != "alice" {
+	if c, err := r.Access(ctx, tokens["access_token"]); err != nil || c.Subject != "id-alice" || c.Name != "alice" {
 		t.Fatalf("access token refused: %v", err)
 	}
 	if _, err := r.Access(ctx, tokens["id_token"]); err == nil {
@@ -154,7 +154,7 @@ func TestLoopback(t *testing.T) {
 		}()
 		return nil
 	})
-	if err != nil || c.Subject != "alice" || tok.Access == "" {
+	if err != nil || c.Subject != "id-alice" || c.Name != "alice" || tok.Access == "" {
 		t.Fatalf("loopback sign-in: %v %+v", err, c)
 	}
 	cloud, _ := rp.New(ctx, rp.Config{Issuer: srv.URL, ClientID: "cloud", MinLevel: 1, Audiences: []string{"cli"}})

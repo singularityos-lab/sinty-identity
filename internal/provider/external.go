@@ -211,7 +211,7 @@ func (p *Provider) administrator(s *session) bool {
 	}
 	ok := false
 	p.Store.View(func(st *store.State) error {
-		u := st.Users[s.user]
+		u := st.ByID(s.user)
 		ok = u != nil && u.Admin
 		return nil
 	})
@@ -238,7 +238,7 @@ func (p *Provider) allowPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pageHeaders(w)
-	allowTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Host": hostOf(f.client.ID), "Organization": hostOf(p.Issuer), "User": s.user, "Admin": p.administrator(s)})
+	allowTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Host": hostOf(f.client.ID), "Organization": hostOf(p.issuerFor(r)), "User": p.nameOf(s.user), "Admin": p.administrator(s)})
 }
 
 func (p *Provider) allowScript(w http.ResponseWriter, r *http.Request) {
@@ -268,10 +268,10 @@ func (p *Provider) allow(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		delete(p.flows, in.Flow)
 		p.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]string{"next": errorAddress(f.redirect, f.state, "access_denied", p.Issuer)})
+		writeJSON(w, http.StatusOK, map[string]string{"next": errorAddress(f.redirect, f.state, "access_denied", f.issuer)})
 		return
 	}
-	if err := Allow(p.Store, f.client, s.user, p.Now()); err != nil {
+	if err := Allow(p.Store, f.client, p.nameOf(s.user), p.Now()); err != nil {
 		fail(w, http.StatusInternalServerError, "server_error")
 		return
 	}
