@@ -25,10 +25,14 @@ const (
 // User is found by name at sign-in and known by ID everywhere else, so a
 // person can be renamed and a name can be given to somebody else.
 type User struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Password    string    `json:"password,omitempty"`
-	TOTP        string    `json:"totp,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Password string `json:"password,omitempty"`
+	TOTP     string `json:"totp,omitempty"`
+	// Backup holds the digests of the codes that stand in for a lost
+	// authenticator. Each works once.
+	Backup      []string  `json:"backup,omitempty"`
+	Mail        string    `json:"mail,omitempty"`
 	TOTPStep    int64     `json:"totp_step,omitempty"`
 	Failures    int       `json:"failures,omitempty"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`

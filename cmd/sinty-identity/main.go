@@ -34,9 +34,11 @@ const defaultState = "/var/lib/sinty-identity/state.json"
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   sinty-identity serve -issuer URL [-listen ADDR] [-state FILE] [-ui DIR] [-cert FILE -key FILE] [-former-issuer URL]
+                       [-mailer PROGRAM -mail-from ADDRESS]  people create their own account
   sinty-identity user add NAME [-totp] [-admin]  password is read from standard input
   sinty-identity user admin NAME [-off]         an administrator allows applications for everyone
   sinty-identity user totp NAME                 prints a new authenticator seed
+  sinty-identity user mail NAME ADDRESS         where codes and notices go
   sinty-identity user password NAME             a new password, read from standard input
   sinty-identity user rename NAME NEWNAME
   sinty-identity user remove NAME
@@ -109,6 +111,8 @@ func serve(args []string) error {
 	ui := fs.String("ui", "/usr/share/sintyui", "sintyui directory")
 	cert := fs.String("cert", "", "TLS certificate")
 	key := fs.String("key", "", "TLS key")
+	mailer := fs.String("mailer", "", "sendmail program; with it people can create their own account here")
+	from := fs.String("mail-from", "", "sender of the mail")
 	var services list
 	var former list
 	fs.Var(&former, "former-issuer", "address this provider had before and still answers at")
@@ -136,6 +140,12 @@ func serve(args []string) error {
 			return fmt.Errorf("-former-issuer %s must be https outside of a local test", old)
 		}
 		p.Former = append(p.Former, strings.TrimRight(old, "/"))
+	}
+	if *mailer != "" {
+		if !strings.Contains(*from, "@") {
+			return errors.New("-mailer needs -mail-from")
+		}
+		p.Mail = provider.Mailer(*mailer, *from)
 	}
 	p.Services = map[string]string{}
 	for _, sv := range services {
@@ -249,6 +259,21 @@ func user(args []string) error {
 				return store.ErrNotFound
 			}
 			u.Admin = !*off
+			return nil
+		})
+	case "mail":
+		if fs.NArg() != 1 || !strings.Contains(fs.Arg(0), "@") {
+			return errors.New("give the mail address")
+		}
+		return st.Update(func(s *store.State) error {
+			u := s.Users[name]
+			if u == nil {
+				return store.ErrNotFound
+			}
+			if other := s.ByMail(fs.Arg(0)); other != nil && other != u {
+				return store.ErrTaken
+			}
+			u.Mail = strings.ToLower(fs.Arg(0))
 			return nil
 		})
 	case "totp":

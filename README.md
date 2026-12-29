@@ -111,6 +111,30 @@ signing key is stolen, `recovery restore FILE` on a new server brings back the
 same organisation; people get their IDs back when they are added again with
 the same name. Make a new file when people join: `recovery create OLDFILE`.
 
+## People who create their own account
+
+`serve -mailer /usr/sbin/sendmail -mail-from accounts@example.org` lets anyone
+create an account at `/account/new`. Without `-mailer` only `sinty-identity
+user add` adds people, and those pages do not exist.
+
+A new account needs a mail address that received a code, a password and an
+authenticator, so it always signs in at `sinty:2`. It also gets eight backup
+codes, which are stored as digests and work once.
+
+At `/account/recover` a person who lost something proves the mail address and
+one thing more:
+
+| Lost | Proof besides the mail |
+| --- | --- |
+| Password | Authenticator or backup code |
+| Authenticator | Password or backup code |
+| Both | Backup code |
+
+The mail alone never opens an account. After a recovery every browser and
+application is signed out, the backup codes are new and a notice goes to the
+mail address. People added on the command line can use the same page once
+`sinty-identity user mail NAME ADDRESS` has set their address.
+
 ## Signing in to a service
 
 Services verify sign-ins with the `rp` package:

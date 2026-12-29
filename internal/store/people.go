@@ -13,6 +13,9 @@ import (
 	"github.com/singularityos-lab/sinty-identity/organization"
 )
 
+// ErrTaken is a name or a mail address that somebody else has.
+var ErrTaken = errors.New("already taken")
+
 // NewUserID makes the ID a person keeps for good.
 func NewUserID() string {
 	b := make([]byte, 12)
@@ -25,7 +28,10 @@ func NewUserID() string {
 func (s *Store) AddUser(u *User) error {
 	return s.Update(func(st *State) error {
 		if !st.Free(u.Name) {
-			return fmt.Errorf("the name %s is taken", u.Name)
+			return fmt.Errorf("%w: %s", ErrTaken, u.Name)
+		}
+		if u.Mail != "" && st.ByMail(u.Mail) != nil {
+			return fmt.Errorf("%w: %s", ErrTaken, u.Mail)
 		}
 		if u.ID == "" && st.Known[u.Name] != "" && st.ByID(st.Known[u.Name]) == nil {
 			u.ID = st.Known[u.Name]
@@ -71,7 +77,7 @@ func (s *Store) RemoveUser(name string) error {
 				delete(st.Devices, id)
 			}
 		}
-		st.dropGrants(u.ID)
+		st.DropGrants(u.ID)
 		delete(st.Users, name)
 		return nil
 	})
@@ -85,12 +91,23 @@ func (s *Store) SetPassword(name, hash string, now time.Time) error {
 		}
 		u.Password, u.Failures, u.LockedUntil = hash, 0, time.Time{}
 		u.SignedOut = now
-		st.dropGrants(u.ID)
+		st.DropGrants(u.ID)
 		return nil
 	})
 }
 
-func (st *State) dropGrants(user string) {
+// ByMail finds the person who confirmed a mail address.
+func (st *State) ByMail(mail string) *User {
+	for _, u := range st.Users {
+		if u.Mail != "" && u.Mail == mail {
+			return u
+		}
+	}
+	return nil
+}
+
+// DropGrants ends the sign-ins that applications keep for a person.
+func (st *State) DropGrants(user string) {
 	for k, g := range st.Grants {
 		if g.User == user {
 			delete(st.Grants, k)

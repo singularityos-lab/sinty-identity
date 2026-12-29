@@ -101,6 +101,12 @@ type Provider struct {
 	UI       string
 	Now      func() time.Time
 
+	// Mail sends the codes of the people who create their own account. Without
+	// it only the command line adds people.
+	Mail func(to, subject, body string)
+
+	requests    map[string]*request
+	mailed      map[string][]time.Time
 	mu          sync.Mutex
 	flows       map[string]*flow
 	sessions    map[string]*session
@@ -140,6 +146,7 @@ func New(issuer string, st *store.Store, ui string) (*Provider, error) {
 		Issuer: strings.TrimRight(issuer, "/"), Store: st, UI: ui, Now: time.Now,
 		flows: map[string]*flow{}, sessions: map[string]*session{}, approvals: map[string]*approval{},
 		enrollments: map[string]*enrollment{}, codes: map[string]*code{},
+		requests: map[string]*request{}, mailed: map[string][]time.Time{},
 		described: map[string]*described{}, describing: make(chan struct{}, 4),
 	}, nil
 }
@@ -164,6 +171,7 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("POST /account/enroll/approve", p.enrollApproveBySession)
 	mux.HandleFunc("GET /login", p.loginPage)
 	mux.HandleFunc("GET /login.js", p.loginScript)
+	p.accountRoutes(mux)
 	mux.HandleFunc("GET /allow", p.allowPage)
 	mux.HandleFunc("GET /allow.js", p.allowScript)
 	mux.HandleFunc("POST /allow", p.allow)
@@ -425,6 +433,7 @@ func (p *Provider) gc() {
 			delete(p.enrollments, k)
 		}
 	}
+	p.forgetRequests(now)
 	for k, v := range p.codes {
 		if now.After(v.expires) {
 			delete(p.codes, k)

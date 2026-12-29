@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .New}}Create an account{{else}}Get back into your account{{end}}</title>
+<link rel="stylesheet" href="/ui/src/sintyui.css">
+<script src="/ui/src/sintyui.js"></script>
+<script src="/account.js" defer></script>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; box-sizing: border-box; }
+  main { width: min(400px, 100%); }
+  h1 { font-size: 20px; font-weight: 700; margin: 0 0 4px; }
+  .lead { margin: 0 0 20px; opacity: .7; overflow-wrap: anywhere; }
+  sinty-entry { width: 100%; }
+  .field { display: block; margin: 0 0 12px; }
+  .field span { display: block; font-size: 12px; margin-bottom: 4px; }
+  .actions { display: flex; gap: 12px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
+  #message { min-height: 18px; font-size: 12px; color: var(--sinty-error-color); }
+  .hint { margin: 0 0 12px; font-size: 12px; opacity: .7; }
+  img { display: block; width: 176px; height: 176px; margin: 0 auto 12px; background: #fff; padding: 8px; border-radius: 8px; image-rendering: pixelated; }
+  code { overflow-wrap: anywhere; }
+  pre { font-size: 15px; line-height: 1.8; columns: 2; margin: 0 0 12px; }
+  fieldset { border: 0; margin: 0 0 12px; padding: 0; }
+  legend { font-size: 12px; margin-bottom: 4px; padding: 0; }
+  fieldset label { display: block; margin: 6px 0; }
+  a { color: inherit; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body class="sinty-surface">
+<main data-flow="{{.Flow}}" data-kind="{{.Kind}}" data-host="{{.Organization}}">
+  <h1>{{if .New}}Create an account{{else}}Get back into your account{{end}}</h1>
+  <p class="lead" id="lead">at {{.Organization}}</p>
+  <form id="start">
+    {{if .New}}
+    <label class="field"><span>User name</span><sinty-entry id="name" label="User name"></sinty-entry></label>
+    <p class="hint">3 to 32 lowercase letters, digits, dots and dashes, starting with a letter.</p>
+    <label class="field"><span>Mail address</span><sinty-entry id="mail" type="email" label="Mail address"></sinty-entry></label>
+    {{else}}
+    <label class="field"><span>User name or mail address</span><sinty-entry id="who" label="User name or mail address"></sinty-entry></label>
+    {{end}}
+    <div class="actions"><sinty-button id="send" variant="suggested" pill>Send me a code</sinty-button></div>
+  </form>
+  <form id="confirm" hidden>
+    <p>{{if .New}}We sent a code to your mail address.{{else}}If that account exists, a code is on its way to its mail address.{{end}}</p>
+    <label class="field"><span>Code from the mail</span><sinty-entry id="code" inputmode="numeric" label="Code from the mail"></sinty-entry></label>
+    <div class="actions"><sinty-button id="check" variant="suggested" pill>Continue</sinty-button></div>
+  </form>
+  <form id="secure" hidden>
+    {{if not .New}}
+    <fieldset>
+      <legend>What did you lose?</legend>
+      <label><input type="radio" name="lost" value="password" checked> The password</label>
+      <label><input type="radio" name="lost" value="authenticator"> The authenticator</label>
+      <label><input type="radio" name="lost" value="both"> Both</label>
+    </fieldset>
+    <label class="field" data-for="password"><span>Code from your authenticator, or a backup code</span><sinty-entry id="have-otp" label="Code from your authenticator, or a backup code"></sinty-entry></label>
+    <label class="field" data-for="authenticator"><span>Your password, or a backup code</span><sinty-entry id="have-password" type="password" label="Your password, or a backup code"></sinty-entry></label>
+    <label class="field" data-for="both"><span>A backup code</span><sinty-entry id="have-backup" label="A backup code"></sinty-entry></label>
+    <p class="hint" data-for="both">Without a backup code only the people who run {{.Organization}} can help you.</p>
+    {{end}}
+    <label class="field" data-for="password both new"><span>New password, at least 10 characters</span><sinty-entry id="new-password" type="password" label="New password"></sinty-entry></label>
+    <div data-for="authenticator both new">
+      <p>Add this account to your authenticator app, for example the Sinty Authenticator:</p>
+      <img id="picture" alt="Code to scan with the authenticator">
+      <p class="hint">On this device: <a id="address">open the authenticator</a>, or type <code id="seed"></code></p>
+      <label class="field"><span>Code the authenticator shows</span><sinty-entry id="new-otp" inputmode="numeric" label="Code the authenticator shows"></sinty-entry></label>
+    </div>
+    <div class="actions"><sinty-button id="finish" variant="suggested" pill>{{if .New}}Create the account{{else}}Save{{end}}</sinty-button></div>
+  </form>
+  <section id="done" hidden>
+    <p>Keep these backup codes on paper or in a password manager. If you lose the authenticator, one of them stands in for it. Each works once.</p>
+    <pre id="codes"></pre>
+    <div class="actions">
+      <sinty-button id="save" pill>Save as a file</sinty-button>
+      <sinty-button id="continue" variant="suggested" pill>I kept them, continue</sinty-button>
+    </div>
+    <p id="over" hidden>You can close this page and go back to the application.</p>
+  </section>
+  <p id="message" role="alert"></p>
+</main>
+</body>
+</html>

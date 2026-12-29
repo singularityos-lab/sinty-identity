@@ -26,7 +26,7 @@ func (p *Provider) loginPage(w http.ResponseWriter, r *http.Request) {
 	if f.client.External {
 		host = hostOf(f.client.ID)
 	}
-	loginTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Host": host, "Issuer": p.Issuer, "Organization": hostOf(p.issuerFor(r)), "PasswordAllowed": f.minLevel <= 2})
+	loginTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Host": host, "Issuer": p.Issuer, "Organization": hostOf(p.issuerFor(r)), "PasswordAllowed": f.minLevel <= 2, "Open": p.Mail != nil})
 }
 
 func pageHeaders(w http.ResponseWriter) {

@@ -20,7 +20,7 @@
   const messages = {
     wrong: 'The user name or password is not right.',
     locked: 'Too many attempts. Wait a little and try again.',
-    stronger: 'This application needs a stronger sign-in: confirm on your device.',
+    stronger: 'This application asks for more than a password: add the code from your authenticator, or confirm on your device.',
     user: 'Enter your user name.',
     expired: 'This request has expired. Go back to the application and try again.',
   };
