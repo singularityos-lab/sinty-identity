@@ -38,7 +38,7 @@ func usage() {
   sinty-identity user admin NAME [-off]         an administrator allows applications for everyone
   sinty-identity user totp NAME                 prints a new authenticator seed
   sinty-identity user password NAME             a new password, read from standard input
-  sinty-identity user rename NAME [-state FILE] NEWNAME
+  sinty-identity user rename NAME NEWNAME
   sinty-identity user remove NAME
   sinty-identity organization show
   sinty-identity key rotate [-stolen]           a new signing key for the same organisation
@@ -86,6 +86,21 @@ func main() {
 	}
 }
 
+// parse reads the flags wherever they are: the flag package stops at the
+// first name, and a -state after it would be ignored in silence.
+func parse(fs *flag.FlagSet, args []string) {
+	names := []string{"--"}
+	for {
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			break
+		}
+		names = append(names, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+	fs.Parse(names)
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	issuer := fs.String("issuer", "", "public address of this provider")
@@ -98,7 +113,7 @@ func serve(args []string) error {
 	var former list
 	fs.Var(&former, "former-issuer", "address this provider had before and still answers at")
 	fs.Var(&services, "service", "NAME=URL of a service of the organisation, shown to devices")
-	fs.Parse(args)
+	parse(fs, args)
 	if *issuer == "" {
 		return errors.New("-issuer is required")
 	}
@@ -188,7 +203,7 @@ func user(args []string) error {
 	off := fs.Bool("off", false, "no longer an administrator")
 	id := fs.String("id", "", "give back the ID the person had on a lost server")
 	verb, name := args[0], args[1]
-	fs.Parse(args[2:])
+	parse(fs, args[2:])
 	if !validName(name) {
 		return fmt.Errorf("invalid user name %q", name)
 	}
@@ -274,7 +289,7 @@ func organizationCommand(args []string) error {
 	if len(args) < 2 {
 		usage()
 	}
-	fs.Parse(args[2:])
+	parse(fs, args[2:])
 	if args[0] == "recovery" && args[1] == "restore" {
 		return restore(*state, fs.Args())
 	}
@@ -359,7 +374,7 @@ func client(args []string) error {
 	offline := fs.Bool("offline", false, "let the client keep the user signed in with refresh tokens")
 	var redirects list
 	fs.Var(&redirects, "redirect", "allowed redirect address")
-	fs.Parse(args[2:])
+	parse(fs, args[2:])
 	if !validName(id) || *name == "" || len(redirects) == 0 || *level < store.LevelPassword || *level > store.LevelDevice {
 		return errors.New("a client needs an id, a name, a redirect address and a level from 1 to 3")
 	}
@@ -392,7 +407,7 @@ func client(args []string) error {
 func manageClients(args []string) error {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	state := stateFlag(fs)
-	fs.Parse(args[1:])
+	parse(fs, args[1:])
 	st, err := open(*state)
 	if err != nil {
 		return err
@@ -442,7 +457,7 @@ func devices(args []string) error {
 	fs := flag.NewFlagSet("device", flag.ExitOnError)
 	state := stateFlag(fs)
 	verb := args[0]
-	fs.Parse(args[1:])
+	parse(fs, args[1:])
 	st, err := open(*state)
 	if err != nil {
 		return err
@@ -490,7 +505,7 @@ func agent(args []string) error {
 	name := fs.String("name", "", "device name")
 	kind := fs.String("kind", "device", "device or key")
 	verb := args[0]
-	fs.Parse(args[1:])
+	parse(fs, args[1:])
 	if *issuer == "" || *keyPath == "" {
 		return errors.New("-issuer and -key are required")
 	}
