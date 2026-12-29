@@ -38,3 +38,32 @@ func TestPersistAndMode(t *testing.T) {
 		return nil
 	})
 }
+
+func TestTwoWriters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	server, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(s *Store, name string) {
+		if err := s.Update(func(st *State) error {
+			st.Users[name] = &User{Name: name}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(command, "alice")
+	add(server, "bob")
+	add(command, "carol")
+	server.View(func(st *State) error {
+		if len(st.Users) != 3 {
+			t.Fatalf("a change was lost: %v", st.Users)
+		}
+		return nil
+	})
+}

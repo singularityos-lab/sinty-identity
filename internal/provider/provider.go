@@ -102,6 +102,8 @@ type Provider struct {
 	approvals   map[string]*approval
 	enrollments map[string]*enrollment
 	codes       map[string]*code
+	described   map[string]*described
+	describing  chan struct{}
 	key         *jose.Key
 	news        chan struct{}
 }
@@ -135,6 +137,7 @@ func New(issuer string, st *store.Store, ui string) (*Provider, error) {
 		Issuer: strings.TrimRight(issuer, "/"), Store: st, UI: ui, Now: time.Now,
 		flows: map[string]*flow{}, sessions: map[string]*session{}, approvals: map[string]*approval{},
 		enrollments: map[string]*enrollment{}, codes: map[string]*code{}, key: k,
+		described: map[string]*described{}, describing: make(chan struct{}, 4),
 	}, nil
 }
 
@@ -157,6 +160,9 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("POST /account/enroll/approve", p.enrollApproveBySession)
 	mux.HandleFunc("GET /login", p.loginPage)
 	mux.HandleFunc("GET /login.js", p.loginScript)
+	mux.HandleFunc("GET /allow", p.allowPage)
+	mux.HandleFunc("GET /allow.js", p.allowScript)
+	mux.HandleFunc("POST /allow", p.allow)
 	if p.UI != "" {
 		mux.Handle("GET /ui/", http.StripPrefix("/ui/", http.FileServer(http.Dir(p.UI))))
 	}
@@ -192,21 +198,23 @@ func readJSON(r *http.Request, v any) bool {
 
 func (p *Provider) discovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                                p.Issuer,
-		"authorization_endpoint":                p.Issuer + "/authorize",
-		"token_endpoint":                        p.Issuer + "/token",
-		"userinfo_endpoint":                     p.Issuer + "/userinfo",
-		"jwks_uri":                              p.Issuer + "/jwks",
-		"response_types_supported":              []string{"code"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-		"subject_types_supported":               []string{"public"},
-		"id_token_signing_alg_values_supported": []string{"ES256"},
-		"code_challenge_methods_supported":      []string{"S256"},
-		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
-		"scopes_supported":                      []string{"openid", "profile"},
-		"acr_values_supported":                  []string{Acr(store.LevelPassword), Acr(store.LevelSecondFactor), Acr(store.LevelDevice)},
-		"claims_supported":                      []string{"sub", "acr", "amr", "auth_time", "nonce", "preferred_username"},
-		"sinty_services":                        p.services(),
+		"issuer":                                         p.Issuer,
+		"authorization_endpoint":                         p.Issuer + "/authorize",
+		"token_endpoint":                                 p.Issuer + "/token",
+		"userinfo_endpoint":                              p.Issuer + "/userinfo",
+		"jwks_uri":                                       p.Issuer + "/jwks",
+		"response_types_supported":                       []string{"code"},
+		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+		"subject_types_supported":                        []string{"public"},
+		"id_token_signing_alg_values_supported":          []string{"ES256"},
+		"code_challenge_methods_supported":               []string{"S256"},
+		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
+		"scopes_supported":                               []string{"openid", "profile"},
+		"acr_values_supported":                           []string{Acr(store.LevelPassword), Acr(store.LevelSecondFactor), Acr(store.LevelDevice)},
+		"claims_supported":                               []string{"sub", "acr", "amr", "auth_time", "nonce", "preferred_username"},
+		"client_id_metadata_document_supported":          true,
+		"authorization_response_iss_parameter_supported": true,
+		"sinty_services":                                 p.services(),
 	})
 }
 
@@ -233,15 +241,16 @@ func (p *Provider) jwks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"keys": []jose.JWK{p.key.JWK()}})
 }
 
-func redirectError(w http.ResponseWriter, r *http.Request, to, state, e string) {
+func errorAddress(to, state, e, issuer string) string {
 	u, _ := url.Parse(to)
 	q := u.Query()
 	q.Set("error", e)
+	q.Set("iss", issuer)
 	if state != "" {
 		q.Set("state", state)
 	}
 	u.RawQuery = q.Encode()
-	http.Redirect(w, r, u.String(), http.StatusFound)
+	return u.String()
 }
 
 func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
@@ -254,12 +263,27 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if client == nil && strings.Contains(q.Get("client_id"), "://") {
+		found, err := p.describe(r.Context(), q.Get("client_id"))
+		if err != nil {
+			http.Error(w, "unknown application: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		client = found
+	}
 	redirect := q.Get("redirect_uri")
 	if client == nil || !slices.ContainsFunc(client.Redirects, func(r string) bool { return RedirectMatches(r, redirect) }) {
 		http.Error(w, "unknown client or redirect address", http.StatusBadRequest)
 		return
 	}
 	state := q.Get("state")
+	redirectError := func(w http.ResponseWriter, r *http.Request, to, state, e string) {
+		if !p.admitted(client) {
+			http.Error(w, e, http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, errorAddress(to, state, e, p.Issuer), http.StatusFound)
+	}
 	if q.Get("response_type") != "code" {
 		redirectError(w, r, redirect, state, "unsupported_response_type")
 		return
@@ -278,15 +302,15 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	need = max(need, store.LevelPassword)
 	f := &flow{client: client, redirect: redirect, state: state, nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), minLevel: need, expires: p.Now().Add(flowTTL)}
-	if s := p.session(r); s != nil && s.level >= need && q.Get("prompt") != "login" {
-		http.Redirect(w, r, p.finish(f, s), http.StatusFound)
-		return
-	}
 	id := secret.Token(24)
 	p.mu.Lock()
 	p.gc()
 	p.flows[id] = f
 	p.mu.Unlock()
+	if s := p.session(r); s != nil && s.level >= need && q.Get("prompt") != "login" {
+		http.Redirect(w, r, p.next(id, f, s), http.StatusFound)
+		return
+	}
 	http.Redirect(w, r, "/login?flow="+id, http.StatusFound)
 }
 
@@ -448,10 +472,7 @@ func (p *Provider) loginPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := p.startSession(w, in.User, level)
-	p.mu.Lock()
-	delete(p.flows, in.Flow)
-	p.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]string{"next": p.finish(f, s)})
+	writeJSON(w, http.StatusOK, map[string]string{"next": p.next(in.Flow, f, s)})
 }
 
 func clientAddress(r *http.Request) string {
@@ -516,10 +537,9 @@ func (p *Provider) loginStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		p.mu.Lock()
 		delete(p.approvals, a.id)
-		delete(p.flows, a.flow)
 		p.mu.Unlock()
 		s := p.startSession(w, a.user, store.LevelDevice)
-		writeJSON(w, http.StatusOK, map[string]string{"status": "approved", "next": p.finish(f, s)})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "approved", "next": p.next(a.flow, f, s)})
 	}
 }
 
@@ -694,8 +714,9 @@ func (p *Provider) enroll(w http.ResponseWriter, r *http.Request) {
 
 // firstDeviceGrant admits the first device of a person when the enrollment
 // carries an access token from a fresh second-factor sign-in on a public
-// client, the desktop that is enrolling. Confidential clients are services,
-// which must not add devices with a token they received.
+// client, the desktop that is enrolling. Confidential clients are services and
+// external ones belong to others: neither may add devices with a token they
+// received.
 func (p *Provider) firstDeviceGrant(r *http.Request, user string) string {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var c idClaims
@@ -709,7 +730,7 @@ func (p *Provider) firstDeviceGrant(r *http.Request, user string) string {
 	by := ""
 	p.Store.View(func(st *store.State) error {
 		cl := st.Clients[c.Aud]
-		if cl != nil && cl.Secret == "" && len(st.TrustedDevices(user)) == 0 {
+		if cl != nil && cl.Secret == "" && !cl.External && len(st.TrustedDevices(user)) == 0 {
 			by = "account:" + cl.ID
 		}
 		return nil

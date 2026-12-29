@@ -21,9 +21,17 @@ func (p *Provider) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This sign-in request has expired. Go back to the application and try again.", http.StatusBadRequest)
 		return
 	}
+	pageHeaders(w)
+	host := ""
+	if f.client.External {
+		host = hostOf(f.client.ID)
+	}
+	loginTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Host": host, "Issuer": p.Issuer, "Organization": hostOf(p.Issuer), "PasswordAllowed": f.minLevel <= 2})
+}
+
+func pageHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	loginTemplate.Execute(w, map[string]any{"Flow": id, "Client": f.client.Name, "Issuer": p.Issuer, "PasswordAllowed": f.minLevel <= 2})
 }
 
 func (p *Provider) loginScript(w http.ResponseWriter, r *http.Request) {

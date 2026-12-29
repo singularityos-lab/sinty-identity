@@ -25,8 +25,8 @@
 </head>
 <body class="sinty-surface">
 <main data-flow="{{.Flow}}" data-password="{{.PasswordAllowed}}">
-  <h1>Sign in</h1>
-  <p class="lead">to {{.Client}}</p>
+  <h1>Sign in with {{.Organization}}</h1>
+  <p class="lead">to {{.Client}}{{if .Host}}, {{.Host}}{{end}}</p>
   <form id="who">
     <label class="field"><span>User name</span><sinty-entry id="user" name="user" label="User name" autocomplete="username"></sinty-entry></label>
     <div id="password-fields">
@@ -38,7 +38,7 @@
       <sinty-button id="use-password" pill>Sign in with password</sinty-button>
       <sinty-button id="use-device" variant="suggested" pill>Confirm on my device</sinty-button>
     </div>
-    <p class="hint">To confirm on your Sinty computer, connect it to this account first: in Settings, open Accounts, add an Organization and enter <b>{{.Issuer}}</b></p>
+    <p class="hint">To confirm on your Sinty computer, connect it to {{.Organization}} first: in Settings, open Accounts, add an Organization and enter <b>{{.Issuer}}</b></p>
   </form>
   <section id="waiting" hidden>
     <p>Open the request on your Sinty device or Sinty Key and enter this number:</p>

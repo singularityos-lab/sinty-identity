@@ -32,9 +32,13 @@ const defaultState = "/var/lib/sinty-identity/state.json"
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   sinty-identity serve -issuer URL [-listen ADDR] [-state FILE] [-ui DIR] [-cert FILE -key FILE]
-  sinty-identity user add NAME [-totp]          password is read from standard input
+  sinty-identity user add NAME [-totp] [-admin]  password is read from standard input
+  sinty-identity user admin NAME [-off]         an administrator allows applications for everyone
   sinty-identity user totp NAME                 prints a new authenticator seed
   sinty-identity client add ID -name NAME -redirect URL [-redirect URL] [-min-level 1|2|3] [-confidential]
+  sinty-identity client allow ADDRESS           let everyone sign in to an application of another organisation
+  sinty-identity client list
+  sinty-identity client remove ID
   sinty-identity device list [USER]
   sinty-identity device revoke ID
   sinty-identity agent enroll -issuer URL -key FILE -user NAME -name NAME [-kind device|key]
@@ -154,6 +158,8 @@ func user(args []string) error {
 	fs := flag.NewFlagSet("user", flag.ExitOnError)
 	state := stateFlag(fs)
 	withTOTP := fs.Bool("totp", false, "also create an authenticator seed")
+	admin := fs.Bool("admin", false, "may allow applications for everyone")
+	off := fs.Bool("off", false, "no longer an administrator")
 	verb, name := args[0], args[1]
 	fs.Parse(args[2:])
 	if !validName(name) {
@@ -185,13 +191,22 @@ func user(args []string) error {
 			if s.Users[name] != nil {
 				return fmt.Errorf("user %s exists", name)
 			}
-			s.Users[name] = &store.User{Name: name, Password: hash, TOTP: seed}
+			s.Users[name] = &store.User{Name: name, Password: hash, TOTP: seed, Admin: *admin}
 			return nil
 		})
 		if err == nil && seed != "" {
 			fmt.Println(seed)
 		}
 		return err
+	case "admin":
+		return st.Update(func(s *store.State) error {
+			u := s.Users[name]
+			if u == nil {
+				return store.ErrNotFound
+			}
+			u.Admin = !*off
+			return nil
+		})
 	case "totp":
 		seed := secret.NewTOTP()
 		err := st.Update(func(s *store.State) error {
@@ -217,7 +232,10 @@ func (l *list) String() string     { return strings.Join(*l, ",") }
 func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 func client(args []string) error {
-	if len(args) < 2 || args[0] != "add" {
+	if len(args) >= 1 && args[0] != "add" {
+		return manageClients(args)
+	}
+	if len(args) < 2 {
 		usage()
 	}
 	id := args[1]
@@ -257,6 +275,52 @@ func client(args []string) error {
 		fmt.Println(value)
 	}
 	return err
+}
+
+func manageClients(args []string) error {
+	fs := flag.NewFlagSet("client", flag.ExitOnError)
+	state := stateFlag(fs)
+	fs.Parse(args[1:])
+	st, err := open(*state)
+	if err != nil {
+		return err
+	}
+	switch {
+	case args[0] == "list" && fs.NArg() == 0:
+		var out []store.Client
+		st.View(func(s *store.State) error {
+			for _, c := range s.Clients {
+				shown := *c
+				shown.Secret = ""
+				out = append(out, shown)
+			}
+			return nil
+		})
+		slices.SortFunc(out, func(a, b store.Client) int { return strings.Compare(a.ID, b.ID) })
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	case args[0] == "allow" && fs.NArg() == 1:
+		c, err := provider.Describe(context.Background(), fs.Arg(0), false)
+		if err != nil {
+			return err
+		}
+		if err := provider.Allow(st, c, "command line", time.Now()); err != nil {
+			return err
+		}
+		fmt.Printf("%s: %s\n", c.ID, c.Name)
+		return nil
+	case args[0] == "remove" && fs.NArg() == 1:
+		return st.Update(func(s *store.State) error {
+			if s.Clients[fs.Arg(0)] == nil {
+				return store.ErrNotFound
+			}
+			delete(s.Clients, fs.Arg(0))
+			return nil
+		})
+	}
+	usage()
+	return nil
 }
 
 func devices(args []string) error {

@@ -56,6 +56,29 @@ another site is refused, and a request approved without the number fails.
   `sinty_services`, from the `-service` options, so a device finds them from
   the identity address alone.
 
+## Applications of other organisations
+
+An application that serves many organisations, such as the Sinty developer
+portal, is not registered in each of them. Its client id is the https address
+of a JSON document that describes it:
+
+```json
+{"client_id": "https://developer.example.org/client.json",
+ "client_name": "Sinty Developer",
+ "redirect_uris": ["https://developer.example.org/callback"],
+ "token_endpoint_auth_method": "none"}
+```
+
+The first person who signs in to it is told that it is not allowed yet. When an
+administrator signs in, they are asked once and allow it for everyone, or do it
+from the command line with `client allow ADDRESS`. Such an application gets the
+user name and the level of the sign-in, no refresh token, and can never trust a
+device. The document is read only from public addresses, without redirects, and
+the application must return to the address it is described at. After it is
+allowed, the stored copy is used and the document is not read again.
+
+`user admin NAME` makes a person an administrator.
+
 ## Signing in to a service
 
 Services verify sign-ins with the `rp` package:

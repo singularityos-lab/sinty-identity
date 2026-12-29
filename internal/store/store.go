@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/singularityos-lab/sinty-identity/jose"
@@ -25,6 +26,7 @@ type User struct {
 	TOTPStep    int64     `json:"totp_step,omitempty"`
 	Failures    int       `json:"failures,omitempty"`
 	LockedUntil time.Time `json:"locked_until,omitzero"`
+	Admin       bool      `json:"admin,omitempty"`
 }
 
 type Device struct {
@@ -49,6 +51,11 @@ type Client struct {
 	Redirects []string `json:"redirects"`
 	MinLevel  int      `json:"min_level"`
 	Offline   bool     `json:"offline,omitempty"`
+	// External marks an application of another organisation, known by the
+	// address of its own description and allowed by an administrator.
+	External  bool      `json:"external,omitempty"`
+	Allowed   time.Time `json:"allowed,omitzero"`
+	AllowedBy string    `json:"allowed_by,omitempty"`
 }
 
 type Grant struct {
@@ -74,33 +81,20 @@ type Store struct {
 	path  string
 	mu    sync.Mutex
 	state State
+	seen  os.FileInfo
 }
 
 var ErrNotFound = errors.New("store: not found")
 
 func Open(path string) (*Store, error) {
-	s := &Store{path: path}
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
+	s := &Store{path: path, state: State{Users: map[string]*User{}, Devices: map[string]*Device{}, Clients: map[string]*Client{}, Grants: map[string]*Grant{}}}
+	unlock, err := s.lock()
+	if err != nil {
 		return nil, err
-	default:
-		if err := json.Unmarshal(raw, &s.state); err != nil {
-			return nil, err
-		}
 	}
-	if s.state.Users == nil {
-		s.state.Users = map[string]*User{}
-	}
-	if s.state.Devices == nil {
-		s.state.Devices = map[string]*Device{}
-	}
-	if s.state.Clients == nil {
-		s.state.Clients = map[string]*Client{}
-	}
-	if s.state.Grants == nil {
-		s.state.Grants = map[string]*Grant{}
+	defer unlock()
+	if err := s.refresh(); err != nil {
+		return nil, err
 	}
 	if len(s.state.SigningKey) == 0 {
 		k, err := jose.NewKey()
@@ -117,6 +111,46 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// lock keeps the server and the command line from writing at the same time.
+func (s *Store) lock() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// refresh reads the file again when another process replaced it.
+func (s *Store) refresh() error {
+	now, err := os.Stat(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if s.seen != nil && os.SameFile(s.seen, now) && s.seen.ModTime().Equal(now.ModTime()) && s.seen.Size() == now.Size() {
+		return nil
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+	next := State{Users: map[string]*User{}, Devices: map[string]*Device{}, Clients: map[string]*Client{}, Grants: map[string]*Grant{}}
+	if err := json.Unmarshal(raw, &next); err != nil {
+		return err
+	}
+	s.state, s.seen = next, now
+	return nil
+}
+
 func (s *Store) Key() (*jose.Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -126,12 +160,23 @@ func (s *Store) Key() (*jose.Key, error) {
 func (s *Store) View(fn func(*State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.refresh(); err != nil {
+		return err
+	}
 	return fn(&s.state)
 }
 
 func (s *Store) Update(fn func(*State) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.refresh(); err != nil {
+		return err
+	}
 	if err := fn(&s.state); err != nil {
 		return err
 	}
@@ -141,9 +186,6 @@ func (s *Store) Update(fn func(*State) error) error {
 func (s *Store) save() error {
 	raw, err := json.MarshalIndent(&s.state, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".state-*")
@@ -166,7 +208,11 @@ func (s *Store) save() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.path)
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		return err
+	}
+	s.seen, err = os.Stat(s.path)
+	return err
 }
 
 func (st *State) TrustedDevices(user string) []*Device {
