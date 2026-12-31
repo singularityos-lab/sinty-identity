@@ -95,11 +95,14 @@ type Provider struct {
 	Issuer string
 	// Former are addresses this provider had. Requests that still arrive
 	// there are answered as before, so nobody has to change anything.
-	Former   []string
-	Services map[string]string
-	Store    *store.Store
-	UI       string
-	Now      func() time.Time
+	Former []string
+	// AddressHeader names the header a proxy on this machine puts the
+	// address of the visitor in.
+	AddressHeader string
+	Services      map[string]string
+	Store         *store.Store
+	UI            string
+	Now           func() time.Time
 
 	// Mail sends the codes of the people who create their own account. Without
 	// it only the command line adds people.
@@ -585,10 +588,17 @@ func (p *Provider) loginPassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"next": p.next(in.Flow, f, s)})
 }
 
-func clientAddress(r *http.Request) string {
+// clientAddress is where a request came from. The header of a proxy counts
+// only when the proxy runs on this machine and holds a valid address.
+func (p *Provider) clientAddress(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
+	}
+	if p.AddressHeader != "" && net.ParseIP(host).IsLoopback() {
+		if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(p.AddressHeader))); ip != nil {
+			return ip.String()
+		}
 	}
 	return host
 }
@@ -606,7 +616,7 @@ func (p *Provider) loginDevice(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "expired")
 		return
 	}
-	a := &approval{id: secret.Token(18), flow: in.Flow, user: p.person(in.User), number: fmt.Sprintf("%02d", rand.IntN(100)), nonce: secret.Token(18), address: clientAddress(r), created: p.Now()}
+	a := &approval{id: secret.Token(18), flow: in.Flow, user: p.person(in.User), number: fmt.Sprintf("%02d", rand.IntN(100)), nonce: secret.Token(18), address: p.clientAddress(r), created: p.Now()}
 	p.mu.Lock()
 	p.gc()
 	p.approvals[a.id] = a

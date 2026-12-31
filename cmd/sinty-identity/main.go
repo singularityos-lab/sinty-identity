@@ -113,6 +113,7 @@ func serve(args []string) error {
 	key := fs.String("key", "", "TLS key")
 	mailer := fs.String("mailer", "", "sendmail program; with it people can create their own account here")
 	from := fs.String("mail-from", "", "sender of the mail")
+	header := fs.String("address-header", "", "header with the visitor's address, set by a proxy on this machine")
 	var services list
 	var former list
 	fs.Var(&former, "former-issuer", "address this provider had before and still answers at")
@@ -141,6 +142,7 @@ func serve(args []string) error {
 		}
 		p.Former = append(p.Former, strings.TrimRight(old, "/"))
 	}
+	p.AddressHeader = *header
 	if *mailer != "" {
 		if !strings.Contains(*from, "@") {
 			return errors.New("-mailer needs -mail-from")

@@ -167,6 +167,10 @@ sinty-identity serve -issuer https://id.example.org -cert tls.crt -key tls.key \
   -service cloud=https://cloud.example.org -service it=https://it.example.org
 ```
 
+Behind a proxy on the same machine leave out the certificate, listen on
+127.0.0.1 and name the header that carries the visitor's address, for example
+`-address-header X-Real-IP`. It is ignored from any other machine.
+
 The sign-in page uses [sintyui](https://github.com/singularityos-lab/sintyui),
 served from `-ui` (default `/usr/share/sintyui`).
 
