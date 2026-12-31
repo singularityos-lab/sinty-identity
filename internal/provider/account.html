@@ -6,7 +6,7 @@
 <title>{{if .New}}Create an account{{else}}Get back into your account{{end}}</title>
 <link rel="stylesheet" href="/ui/src/sintyui.css">
 <script src="/ui/src/sintyui.js"></script>
-<script src="/account.js" defer></script>
+{{if not .Closed}}<script src="/account.js" defer></script>{{end}}
 <style>
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; box-sizing: border-box; }
   main { width: min(400px, 100%); }
@@ -32,6 +32,9 @@
 <main data-flow="{{.Flow}}" data-kind="{{.Kind}}" data-host="{{.Organization}}">
   <h1>{{if .New}}Create an account{{else}}Get back into your account{{end}}</h1>
   <p class="lead" id="lead">at {{.Organization}}</p>
+  {{if .Closed}}
+  <p>{{.Organization}} is not taking new accounts at the moment. Whoever has one can sign in as usual.</p>
+  {{else}}
   <form id="start">
     {{if .New}}
     <label class="field"><span>User name</span><sinty-entry id="name" label="User name"></sinty-entry></label>
@@ -79,6 +82,7 @@
     <p id="over" hidden>You can close this page and go back to the application.</p>
   </section>
   <p id="message" role="alert"></p>
+  {{end}}
 </main>
 </body>
 </html>

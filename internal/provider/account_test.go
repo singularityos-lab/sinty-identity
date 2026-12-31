@@ -130,6 +130,25 @@ func TestAccountOnlyWithMail(t *testing.T) {
 	}
 }
 
+func TestClosedTakesNobodyNew(t *testing.T) {
+	x := newPostbox(t)
+	seed, _ := x.create("carol", "carol@example.org")
+	x.l.p.Closed = true
+	letters := len(x.sent)
+	x.post("/account/new", http.StatusForbidden, map[string]any{"name": "dave", "mail": "dave@example.org"})
+	if len(x.sent) != letters {
+		t.Fatal("a closed server wrote to somebody new")
+	}
+	if status, page := x.b.get("/account/new"); status != http.StatusForbidden || !strings.Contains(page, "not taking new accounts") || strings.Contains(page, "<form") {
+		t.Fatalf("closed page: %d", status)
+	}
+	x.later(time.Minute)
+	if x.level("carol", "a long enough one", x.otp(seed)) != store.LevelSecondFactor {
+		t.Fatal("a closed server locks out who has an account")
+	}
+	x.back("carol")
+}
+
 func TestAccountNames(t *testing.T) {
 	x := newPostbox(t)
 	for _, name := range []string{"", "ab", "admin", "support", "1abc", "a b", "Über", "u0123456789abcdef01234567", strings.Repeat("a", 33), "a/b", "-abc"} {

@@ -108,6 +108,10 @@ type Provider struct {
 	// it only the command line adds people.
 	Mail func(to, subject, body string)
 
+	// Closed keeps new people from creating an account. Those who have one
+	// can still get back into it.
+	Closed bool
+
 	requests    map[string]*request
 	mailed      map[string][]time.Time
 	mu          sync.Mutex

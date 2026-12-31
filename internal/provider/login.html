@@ -40,6 +40,7 @@
       <sinty-button id="use-device" variant="suggested" pill>Confirm on my device</sinty-button>
     </div>
     {{if .Open}}<p class="hint"><a href="/account/new?flow={{.Flow}}">Create an account</a>, or <a href="/account/recover?flow={{.Flow}}">get back into yours</a> if you lost the password or the authenticator.</p>{{end}}
+    {{if and .Recover (not .Open)}}<p class="hint"><a href="/account/recover?flow={{.Flow}}">Get back into your account</a> if you lost the password or the authenticator.</p>{{end}}
     <p class="hint">To confirm on your Sinty computer, connect it to {{.Organization}} first: in Settings, open Accounts, add an Organization and enter <b>{{.Issuer}}</b></p>
   </form>
   <section id="waiting" hidden>

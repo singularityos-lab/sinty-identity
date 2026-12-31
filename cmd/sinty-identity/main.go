@@ -35,6 +35,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   sinty-identity serve -issuer URL [-listen ADDR] [-state FILE] [-ui DIR] [-cert FILE -key FILE] [-former-issuer URL]
                        [-mailer PROGRAM -mail-from ADDRESS]  people create their own account
+                       [-closed]                no new accounts for now
   sinty-identity user add NAME [-totp] [-admin]  password is read from standard input
   sinty-identity user admin NAME [-off]         an administrator allows applications for everyone
   sinty-identity user totp NAME                 prints a new authenticator seed
@@ -113,6 +114,7 @@ func serve(args []string) error {
 	key := fs.String("key", "", "TLS key")
 	mailer := fs.String("mailer", "", "sendmail program; with it people can create their own account here")
 	from := fs.String("mail-from", "", "sender of the mail")
+	closed := fs.Bool("closed", false, "with -mailer, take no new accounts; people can still get back into theirs")
 	header := fs.String("address-header", "", "header with the visitor's address, set by a proxy on this machine")
 	var services list
 	var former list
@@ -149,6 +151,7 @@ func serve(args []string) error {
 		}
 		p.Mail = provider.Mailer(*mailer, *from)
 	}
+	p.Closed = *closed
 	p.Services = map[string]string{}
 	for _, sv := range services {
 		name, u, ok := strings.Cut(sv, "=")

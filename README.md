@@ -114,7 +114,7 @@ the same name. Make a new file when people join: `recovery create OLDFILE`.
 ## People who create their own account
 
 `serve -mailer /usr/sbin/sendmail -mail-from accounts@example.org` lets anyone
-create an account at `/account/new`. Without `-mailer` only `sinty-identity
+create an account at `/account/new`. With `-closed` it takes no new people for now. Without `-mailer` only `sinty-identity
 user add` adds people, and those pages do not exist.
 
 A new account needs a mail address that received a code, a password and an

@@ -89,7 +89,11 @@ func (p *Provider) accountPage(kind string) http.HandlerFunc {
 			id = ""
 		}
 		pageHeaders(w)
-		accountTemplate.Execute(w, map[string]any{"Flow": id, "Kind": kind, "New": kind == "new", "Organization": hostOf(p.Issuer)})
+		closed := kind == "new" && p.Closed
+		if closed {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		accountTemplate.Execute(w, map[string]any{"Closed": closed, "Flow": id, "Kind": kind, "New": kind == "new", "Organization": hostOf(p.Issuer)})
 	}
 }
 
@@ -161,6 +165,10 @@ func (p *Provider) open(q *request) (string, error) {
 }
 
 func (p *Provider) accountStart(w http.ResponseWriter, r *http.Request) {
+	if p.Closed {
+		fail(w, http.StatusForbidden, "closed")
+		return
+	}
 	var in struct{ Name, Mail string }
 	if r.Header.Get(csrfHeader) == "" || !readJSON(r, &in) {
 		fail(w, http.StatusBadRequest, "invalid_request")
